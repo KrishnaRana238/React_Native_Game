@@ -28,3 +28,11 @@ android/.gradle/
 android/local.properties
 ios/Pods/
 ios/build/
+
+# Android debug signing files
+*.keystore
+*.jks
+
+# Native generated build files
+.cxx/
+.externalNativeBuild/
