@@ -1,0 +1,30 @@
+
+# React Native generated files
+node_modules/
+.expo/
+.expo-shared/
+.metro-cache/
+.gradle/
+Pods/
+DerivedData/
+build/
+android/local.properties
+android/app/build/
+ios/build/
+
+# Signing files and secrets
+*.keystore
+*.jks
+*.p12
+*.mobileprovision
+
+# System files
+.DS_Store
+
+# React Native native build caches
+.cxx/
+.externalNativeBuild/
+android/.gradle/
+android/local.properties
+ios/Pods/
+ios/build/
