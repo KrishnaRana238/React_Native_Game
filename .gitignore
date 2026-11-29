@@ -1,38 +1,33 @@
-
-# React Native generated files
+# Dependencies
 node_modules/
-.expo/
-.expo-shared/
-.metro-cache/
-.gradle/
-Pods/
-DerivedData/
+
+# Build outputs
 build/
-android/local.properties
-android/app/build/
-ios/build/
+dist/
+.expo/
+web-build/
 
-# Signing files and secrets
-*.keystore
-*.jks
-*.p12
-*.mobileprovision
-
-# System files
-.DS_Store
-
-# React Native native build caches
-.cxx/
-.externalNativeBuild/
+# React Native / Android
 android/.gradle/
-android/local.properties
+android/app/build/
+android/build/
 ios/Pods/
 ios/build/
 
-# Android debug signing files
-*.keystore
-*.jks
+# Environment variables
+.env
+.env.*
+!.env.example
 
-# Native generated build files
-.cxx/
-.externalNativeBuild/
+# Logs
+npm-debug.log*
+yarn-debug.log*
+*.log
+
+# OS / IDE
+.DS_Store
+.vscode/
+.idea/
+
+# Cache
+.cache/
