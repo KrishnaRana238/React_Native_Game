@@ -72,6 +72,20 @@ def enableProguardInReleaseBuilds = false
  */
 def jscFlavor = 'io.github.react-native-community:jsc-android:2026004.+'
 
+def defaultProdAuthApiUrl = "https://tictactoe07-backend.onrender.com"
+def releaseAuthApiUrl = (project.findProperty("authApiUrl") ?: defaultProdAuthApiUrl).toString().trim()
+if (releaseAuthApiUrl) {
+    try {
+        def parsedAuthApiUrl = new java.net.URI(releaseAuthApiUrl)
+        if (parsedAuthApiUrl.scheme != "https" || !parsedAuthApiUrl.host || parsedAuthApiUrl.userInfo) {
+            throw new GradleException("Release authApiUrl must be an internet-accessible HTTPS origin without credentials.")
+        }
+    } catch (java.net.URISyntaxException ignored) {
+        throw new GradleException("Release authApiUrl must be a valid HTTPS URL.")
+    }
+}
+def releaseAuthApiUrlField = '"' + releaseAuthApiUrl.replace('\\', '\\\\').replace('"', '\\"') + '"'
+
 android {
     ndkVersion rootProject.ext.ndkVersion
     buildToolsVersion rootProject.ext.buildToolsVersion
@@ -84,6 +98,10 @@ android {
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1
         versionName "1.0"
+        manifestPlaceholders = [appAuthRedirectScheme: "tictactoe07"]
+    }
+    buildFeatures {
+        buildConfig true
     }
     signingConfigs {
         debug {
@@ -96,11 +114,13 @@ android {
     buildTypes {
         debug {
             signingConfig signingConfigs.debug
+            buildConfigField "String", "AUTH_API_URL", '"http://10.0.2.2:8787"'
         }
         release {
             // Caution! In production, you need to generate your own keystore file.
             // see https://reactnative.dev/docs/signed-apk-android.
             signingConfig signingConfigs.debug
+            buildConfigField "String", "AUTH_API_URL", releaseAuthApiUrlField
             minifyEnabled enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
         }

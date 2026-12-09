@@ -1,0 +1,26 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /users/{uid} {
+      allow read: if request.auth != null && request.auth.uid == uid;
+      allow create, update: if request.auth != null
+        && request.auth.uid == uid
+        && request.resource.data.uid == uid
+        && request.resource.data.provider in ['guest', 'google', 'discord']
+        && request.resource.data.displayName is string
+        && request.resource.data.displayName.size() > 0
+        && request.resource.data.displayName.size() <= 18
+        && request.resource.data.keys().hasOnly([
+          'uid', 'provider', 'displayName', 'username', 'avatarId',
+          'photoUrl', 'email', 'discordId', 'createdAt', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // Match, queue, room, and chat documents are server-owned. Add callable
+    // Cloud Functions before enabling any multiplayer client access.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -18,6 +18,7 @@ import {
   startNextRound,
 } from './gameEngine.js';
 import { OpponentHistoryStore } from './opponentRotation.js';
+import type { GamePersistence, MatchSnapshotLike } from './persistence.js';
 import type { WsClient } from './wsServer.js';
 
 export interface UserIdentity {
@@ -122,11 +123,52 @@ export class MultiplayerStore {
   private queue: QueueEntry[] = [];
   private cleanupTimer: ReturnType<typeof setInterval>;
   private readonly opponentHistory: OpponentHistoryStore;
+  private readonly persistence: GamePersistence | null;
 
-  constructor(opponentHistory = new OpponentHistoryStore()) {
+  constructor(opponentHistory = new OpponentHistoryStore(), persistence: GamePersistence | null = null) {
     this.opponentHistory = opponentHistory;
+    this.persistence = persistence;
     this.cleanupTimer = setInterval(() => this.pruneExpired(), 60_000);
     this.cleanupTimer.unref?.();
+  }
+
+  /**
+   * Reload matches recorded in the database so in-progress games survive a
+   * server restart or redeployment and clients can resume them.
+   */
+  async restoreFromDatabase(maxAgeMs = MATCH_TTL_MS): Promise<number> {
+    if (!this.persistence) { return 0; }
+    const persisted = await this.persistence.loadRecentMatches(maxAgeMs);
+    let restored = 0;
+    for (const entry of persisted) {
+      const snap = entry.snapshot;
+      if (!snap?.matchId || this.matches.has(snap.matchId)) { continue; }
+      if (snap.series?.status === 'won' || snap.series?.status === 'draw') { continue; }
+      const full = snap as unknown as MatchSnapshot;
+      const match: InternalMatch = {
+        ...full,
+        personaId: entry.personaId,
+        botTimer: null,
+        commentCooldowns: new Map(),
+        createdAt: snap.updatedAt ?? Date.now(),
+      };
+      this.matches.set(match.matchId, match);
+      this.activeMatchByUid.set(match.series.playerA.id, match.matchId);
+      if (!match.isBotMatch) {
+        this.activeMatchByUid.set(match.series.playerB.id, match.matchId);
+      }
+      this.scheduleBotTurnIfNeeded(match);
+      restored += 1;
+    }
+    if (restored > 0) {
+      console.info(`[persistence] restored ${restored} active match(es) from database`);
+    }
+    return restored;
+  }
+
+  private persistMatch(match: InternalMatch): void {
+    if (!this.persistence) { return; }
+    void this.persistence.saveMatch(this.toMatchSnapshot(match) as unknown as MatchSnapshotLike, match.personaId);
   }
 
   dispose(): void {
@@ -282,6 +324,7 @@ export class MultiplayerStore {
     }
 
     this.scheduleBotTurnIfNeeded(match);
+    this.persistMatch(match);
     return match;
   }
 
@@ -640,6 +683,7 @@ export class MultiplayerStore {
     if (result.status === 'playing') {
       match.turn = match.turn === 'X' ? 'O' : 'X';
       this.emitMatchState(match);
+      this.persistMatch(match);
       this.scheduleBotTurnIfNeeded(match);
       return { ok: true, match: this.toMatchSnapshot(match) };
     }
@@ -673,6 +717,7 @@ export class MultiplayerStore {
     }
 
     this.emitMatchState(match);
+    this.persistMatch(match);
     return { ok: true, match: this.toMatchSnapshot(match) };
   }
 
@@ -735,10 +780,12 @@ export class MultiplayerStore {
       match.readyForNextRound = [];
       match.updatedAt = Date.now();
       this.emitMatchState(match);
+      this.persistMatch(match);
       this.scheduleBotTurnIfNeeded(match);
     } else {
       match.updatedAt = Date.now();
       this.emitMatchState(match);
+      this.persistMatch(match);
     }
 
     return { ok: true, match: this.toMatchSnapshot(match) };
@@ -779,6 +826,7 @@ export class MultiplayerStore {
       });
       match.rematchMatchId = nextMatch.matchId;
       match.updatedAt = Date.now();
+      this.persistMatch(match);
 
       const oldSnap = this.toMatchSnapshot(match);
       const newSnap = this.toMatchSnapshot(nextMatch);
@@ -791,6 +839,7 @@ export class MultiplayerStore {
 
     match.updatedAt = Date.now();
     this.emitMatchState(match);
+    this.persistMatch(match);
     return { ok: true, match: this.toMatchSnapshot(match) };
   }
 
@@ -847,6 +896,7 @@ export class MultiplayerStore {
     if (match.isBotMatch) {
       if (match.botTimer) { clearTimeout(match.botTimer); match.botTimer = null; }
       this.matches.delete(matchId);
+      void this.persistence?.deleteMatch(matchId);
       return;
     }
 
@@ -879,6 +929,7 @@ export class MultiplayerStore {
           this.activeMatchByUid.delete(match.series.playerB.id);
         }
         this.matches.delete(matchId);
+        void this.persistence?.deleteMatch(matchId);
       }
     }
   }

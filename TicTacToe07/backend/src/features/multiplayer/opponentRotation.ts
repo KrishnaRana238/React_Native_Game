@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { OPPONENT_PERSONAS, OpponentPersona } from './gameEngine.js';
+import type { GamePersistence } from './persistence.js';
 
 export interface OpponentHistory {
   recentOpponentIds: string[];
@@ -14,10 +15,36 @@ type HistoryFile = Record<string, OpponentHistory>;
 export class OpponentHistoryStore {
   private readonly filePath: string;
   private histories: HistoryFile;
+  private readonly persistence: GamePersistence | null;
 
-  constructor(filePath = process.env.OPPONENT_HISTORY_FILE ?? path.resolve(process.cwd(), 'data', 'opponent-history.json')) {
+  constructor(
+    filePath = process.env.OPPONENT_HISTORY_FILE ?? path.resolve(process.cwd(), 'data', 'opponent-history.json'),
+    persistence: GamePersistence | null = null,
+  ) {
     this.filePath = filePath;
+    this.persistence = persistence;
     this.histories = this.readFile();
+  }
+
+  /** Load persisted skill ratings and opponent rotation from the database. */
+  async hydrateFromDatabase(): Promise<void> {
+    if (!this.persistence) { return; }
+    const stored = await this.persistence.loadAllOpponentHistories();
+    let merged = 0;
+    for (const [uid, data] of Object.entries(stored)) {
+      const local = this.histories[uid];
+      if (local && (local.matchesPlayed ?? 0) > (data.matchesPlayed ?? 0)) { continue; }
+      this.histories[uid] = {
+        skillRating: data.skillRating ?? 1000,
+        matchesPlayed: data.matchesPlayed ?? 0,
+        recentOpponentIds: data.recentOpponentIds ?? [],
+        encounteredOpponentIds: data.encounteredOpponentIds ?? [],
+      };
+      merged += 1;
+    }
+    if (merged > 0) {
+      console.info(`[persistence] loaded ${merged} player progression record(s) from database`);
+    }
   }
 
   get(userId: string): OpponentHistory {
@@ -62,7 +89,7 @@ export class OpponentHistoryStore {
       skillRating: Math.max(400, Math.min(2200, Math.round(history.skillRating + 24 * (actual - expected)))),
       matchesPlayed: history.matchesPlayed + 1,
     };
-    this.persist();
+    this.persist(userId);
   }
 
   private remember(userId: string, personaId: string): void {
@@ -74,7 +101,7 @@ export class OpponentHistoryStore {
         ? history.encounteredOpponentIds
         : [...history.encounteredOpponentIds, personaId],
     };
-    this.persist();
+    this.persist(userId);
   }
 
   private readFile(): HistoryFile {
@@ -89,10 +116,22 @@ export class OpponentHistoryStore {
     return {};
   }
 
-  private persist(): void {
-    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-    const temporaryPath = `${this.filePath}.${process.pid}.tmp`;
-    fs.writeFileSync(temporaryPath, JSON.stringify(this.histories), { mode: 0o600 });
-    fs.renameSync(temporaryPath, this.filePath);
+  private persist(userId?: string): void {
+    this.persistToFile();
+    if (this.persistence && userId) {
+      void this.persistence.saveOpponentHistory(userId, this.get(userId));
+    }
+  }
+
+  private persistToFile(): void {
+    try {
+      fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
+      const temporaryPath = `${this.filePath}.${process.pid}.tmp`;
+      fs.writeFileSync(temporaryPath, JSON.stringify(this.histories), { mode: 0o600 });
+      fs.renameSync(temporaryPath, this.filePath);
+    } catch {
+      // A read-only or ephemeral filesystem must not break online play; the
+      // database copy remains the durable source of truth in production.
+    }
   }
 }

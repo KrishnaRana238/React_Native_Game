@@ -9,7 +9,9 @@ import { cert, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { attachWebSocketServer, WsClient } from './features/multiplayer/wsServer.js';
 import { MatchFormat } from './features/multiplayer/gameEngine.js';
-import { MultiplayerStore, sanitizeUserIdentity } from './features/multiplayer/matchStore.js';
+import { MultiplayerStore, sanitizeUserIdentity, UserIdentity } from './features/multiplayer/matchStore.js';
+import { OpponentHistoryStore } from './features/multiplayer/opponentRotation.js';
+import { GamePersistence } from './features/multiplayer/persistence.js';
 
 const required = ['DISCORD_CLIENT_ID', 'DISCORD_CLIENT_SECRET', 'DISCORD_REDIRECT_URI', 'FIREBASE_PROJECT_ID', 'FIREBASE_CLIENT_EMAIL', 'FIREBASE_PRIVATE_KEY'] as const;
 for (const name of required) {
@@ -185,7 +187,18 @@ function parseFormat(raw: unknown): MatchFormat | null {
   return raw === 'single' || raw === 'bestOf3' || raw === 'bestOf5' ? raw : null;
 }
 
-const store = new MultiplayerStore();
+const MATCH_RETENTION_MS = 30 * 60 * 1000;
+const persistence = new GamePersistence();
+const opponentHistory = new OpponentHistoryStore(undefined, persistence);
+const store = new MultiplayerStore(opponentHistory, persistence);
+
+function rememberProfile(identity: UserIdentity): void {
+  void persistence.touchProfile(identity.uid, {
+    name: identity.name,
+    avatarId: identity.avatarId,
+    photoUrl: identity.photoUrl ?? null,
+  });
+}
 
 app.use('/api', apiLimiter, requireAuth);
 
@@ -197,6 +210,7 @@ app.post('/api/matchmaking/join', (req: AuthedRequest, res: Response) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
   const format = parseFormat(body.format) ?? 'bestOf3';
   const identity = sanitizeUserIdentity(req.uid!, body);
+  rememberProfile(identity);
   const result = store.joinQueue(identity, format);
   return res.json(result);
 });
@@ -217,6 +231,7 @@ app.post('/api/rooms', (req: AuthedRequest, res: Response) => {
     return res.status(400).json({ error: 'invalid_format', message: 'Choose Best of 1, Best of 3, or Best of 5.' });
   }
   const identity = sanitizeUserIdentity(req.uid!, body);
+  rememberProfile(identity);
   const room = store.createPrivateRoom(identity, format);
   return res.status(201).json({ room });
 });
@@ -237,6 +252,7 @@ app.post('/api/rooms/:code/join', roomJoinLimiter, (req: AuthedRequest, res: Res
   const code = String(req.params.code ?? '');
   const body = (req.body ?? {}) as Record<string, unknown>;
   const identity = sanitizeUserIdentity(req.uid!, body);
+  rememberProfile(identity);
   const result = store.joinPrivateRoom(code, identity);
   if (!result.ok) {
     return res.status(result.status).json({ error: 'join_failed', message: result.message });
@@ -401,3 +417,28 @@ async function handleWsMessage(client: WsClient, raw: string): Promise<void> {
 
 const port = Number(process.env.PORT ?? 8787);
 server.listen(port, '0.0.0.0', () => console.log(`Auth & Multiplayer API listening on port ${port}`));
+
+// Restore durable state once the database is reachable, then keep history tidy.
+void persistence.ready.then(async (ready) => {
+  if (!ready) { return; }
+  await opponentHistory.hydrateFromDatabase();
+  await store.restoreFromDatabase(MATCH_RETENTION_MS);
+  await persistence.pruneExpiredMatches(MATCH_RETENTION_MS);
+});
+
+const pruneTimer = setInterval(() => {
+  void persistence.pruneExpiredMatches(MATCH_RETENTION_MS);
+}, 10 * 60 * 1000);
+pruneTimer.unref?.();
+
+async function shutdown(signal: string): Promise<void> {
+  console.log(`Received ${signal}; shutting down.`);
+  clearInterval(pruneTimer);
+  store.dispose();
+  await persistence.close();
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 8000).unref?.();
+}
+
+process.on('SIGTERM', () => { void shutdown('SIGTERM'); });
+process.on('SIGINT', () => { void shutdown('SIGINT'); });
