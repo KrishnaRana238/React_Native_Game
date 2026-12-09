@@ -38,6 +38,17 @@ local.properties
 # node.js
 #
 node_modules/
+.env
+.env.*
+!.env.example
+backend/.env
+backend/.env.*
+!backend/.env.example
+backend/dist/
+backend/data/
+**/service-account*.json
+**/firebase-admin.json
+firebase-adminsdk-*.json
 npm-debug.log
 yarn-error.log
 
