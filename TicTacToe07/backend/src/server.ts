@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { discordRetrySeconds, sendDiscordLimit } from './discordRateLimit.js';
 import crypto from 'node:crypto';
 import http from 'node:http';
 import express, { NextFunction, Request, Response } from 'express';
@@ -50,6 +51,16 @@ const apiLimiter = rateLimit({ windowMs: 60_000, limit: 240, standardHeaders: tr
 
 app.get('/health', (_req, res) => res.json({ ok: true }));
 
+let discordRetryAt = 0;
+
+async function handleDiscordLimit(response: globalThis.Response, res: Response, stage: string) {
+  const seconds = await discordRetrySeconds(response);
+  if (seconds) discordRetryAt = Math.max(discordRetryAt, Date.now() + seconds * 1000);
+  const scope = response.headers.get('x-ratelimit-scope') ?? 'unknown';
+  console.warn(`[discord-auth] ${stage} status=429 scope=${scope} retry_seconds=${seconds ?? 'unknown'}`);
+  return sendDiscordLimit(res, seconds);
+}
+
 // Used as the OAuth token endpoint by AppAuth. The mobile OAuth library checks
 // state before sending the code here and supplies its PKCE verifier. Discord
 // then independently verifies that verifier against the original challenge.
@@ -62,6 +73,8 @@ app.post('/auth/discord/token', oauthLimiter, async (req: Request, res: Response
     return res.status(400).json({ error: 'invalid_request', error_description: 'Authorization code and PKCE verifier are required.' });
   }
 
+  const remaining = Math.ceil((discordRetryAt - Date.now()) / 1000);
+  if (remaining > 0) return sendDiscordLimit(res, remaining);
   try {
     stage = 'discord_token_exchange';
     const tokenResponse = await fetch('https://discord.com/api/oauth2/token', {
@@ -77,6 +90,7 @@ app.post('/auth/discord/token', oauthLimiter, async (req: Request, res: Response
       }).toString(),
       signal: globalThis.AbortSignal.timeout(10_000),
     });
+    if (tokenResponse.status === 429) return await handleDiscordLimit(tokenResponse, res, stage);
     if (!tokenResponse.ok) {
       // Do not relay Discord's response body, which may contain sensitive details.
       console.warn(`[discord-auth] token exchange rejected; status=${tokenResponse.status}; response_status=401`);
@@ -94,6 +108,7 @@ app.post('/auth/discord/token', oauthLimiter, async (req: Request, res: Response
       headers: { Authorization: `${tokenData.token_type ?? 'Bearer'} ${tokenData.access_token}` },
       signal: globalThis.AbortSignal.timeout(10_000),
     });
+    if (identityResponse.status === 429) return await handleDiscordLimit(identityResponse, res, stage);
     if (!identityResponse.ok) {
       console.warn(`[discord-auth] identity lookup failed; status=${identityResponse.status}; response_status=401`);
       return res.status(401).json({ error: 'invalid_grant', error_description: 'Discord identity verification failed.' });
