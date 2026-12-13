@@ -412,8 +412,14 @@ export class MultiplayerStore {
     }
 
     const alreadyInQueue = this.queue.find(entry => entry.uid === user.uid && !entry.matched);
-    if (alreadyInQueue) {
-      return { status: 'queued' };
+    if (alreadyInQueue?.format === format) return { status: 'queued' };
+    if (alreadyInQueue) this.clearQueueEntry(user.uid);
+
+    // A busy event loop may deliver a late join before a due timer callback.
+    const now = Date.now();
+    for (const entry of this.queue.filter(q => now - q.joinedAt >= BOT_FALLBACK_MS)) {
+      clearTimeout(entry.timer);
+      this.triggerBotFallback(entry);
     }
 
     // Prefer the longest-waiting opponent who is not in either player's recent
@@ -771,9 +777,8 @@ export class MultiplayerStore {
           userResult,
         );
       }
-      this.activeMatchByUid.delete(match.series.playerA.id);
-      if (!match.isBotMatch) {
-        this.activeMatchByUid.delete(match.series.playerB.id);
+      for (const player of [match.series.playerA, match.series.playerB]) {
+        if (this.activeMatchByUid.get(player.id) === match.matchId) this.activeMatchByUid.delete(player.id);
       }
     }
 
@@ -866,7 +871,7 @@ export class MultiplayerStore {
     if (!match.series.completed) {
       return { ok: false, status: 409, message: 'Match is not completed yet.' };
     }
-    if (match.rematchMatchId) {
+    if (match.source === 'friend' && match.rematchMatchId) {
       const existingRematch = this.matches.get(match.rematchMatchId);
       if (existingRematch) {
         return { ok: true, match: this.toMatchSnapshot(match), newMatch: this.toMatchSnapshot(existingRematch) };
@@ -877,7 +882,7 @@ export class MultiplayerStore {
     // is paired with a different human whenever another one is available, instead
     // of instantly rematching the same opponent. Falling back to the same player
     // happens naturally when nobody else is waiting in the queue.
-    if (!match.isBotMatch && match.source === 'online') {
+    if (match.source === 'online') {
       if (!match.rematchRequestedBy.includes(uid)) {
         match.rematchRequestedBy.push(uid);
       }
@@ -888,7 +893,7 @@ export class MultiplayerStore {
         match.format,
       );
       if (requeue.status === 'matched' && requeue.match) {
-        match.rematchMatchId = requeue.match.matchId;
+        // Each participant requeues independently. Never share their new match ID.
         this.persistMatch(match);
         return { ok: true, match: this.toMatchSnapshot(match), newMatch: requeue.match };
       }
@@ -980,7 +985,7 @@ export class MultiplayerStore {
     if (!match) { return; }
     if (match.series.playerA.id !== uid && match.series.playerB.id !== uid) { return; }
 
-    this.activeMatchByUid.delete(uid);
+    if (this.activeMatchByUid.get(uid) === matchId) this.activeMatchByUid.delete(uid);
     if (match.isBotMatch) {
       if (match.botTimer) { clearTimeout(match.botTimer); match.botTimer = null; }
       this.matches.delete(matchId);

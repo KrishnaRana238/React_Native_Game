@@ -219,3 +219,33 @@ test('120 distinct identities have legal moves across styles and positions', () 
     }
   }
 });
+
+test('changing formats clears only the old search and matches the selected series', () => {
+  const store = new MultiplayerStore(null, null);
+  try {
+    const a = player('ua','A');
+    store.joinQueue(a, 'single');
+    store.joinQueue(a, 'bestOf5');
+    assert.equal(store.joinQueue(player('ub','B'), 'single').status, 'queued');
+    const result = store.joinQueue(player('uc','C'), 'bestOf5');
+    assert.equal(result.match.format, 'bestOf5');
+    assert.equal(pair(result.match), 'ua,uc');
+    assert.equal(store.getQueueStatus('ub').status,'queued');
+  } finally { store.dispose(); }
+});
+
+test('independent rematches cannot return another player’s game or clear it on a late exit', () => {
+  const store = new MultiplayerStore(null, null);
+  try {
+    store.joinQueue(player('ua','A'), FORMAT);
+    const first = store.joinQueue(player('ub','B'), FORMAT).match;
+    finish(store, first.matchId, 'ua','ub');
+    store.joinQueue(player('uc','C'), FORMAT);
+    const second = store.requestRematch(first.matchId, 'ua').newMatch;
+    assert.equal(pair(second), 'ua,uc');
+    assert.equal(store.requestRematch(first.matchId, 'ub').newMatch, undefined);
+    store.leaveMatch(first.matchId,'ua');
+    assert.equal(store.getQueueStatus('ua').match.matchId, second.matchId);
+    assert.equal(store.getQueueStatus('ub').status, 'queued');
+  } finally { store.dispose(); }
+});

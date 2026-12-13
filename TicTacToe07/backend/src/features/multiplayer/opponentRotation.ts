@@ -60,11 +60,21 @@ export class OpponentHistoryStore {
     const encountered = new Set(history.encounteredOpponentIds);
     const unseen = OPPONENT_PERSONAS.filter(persona => !encountered.has(persona.id));
     const recentSafe = OPPONENT_PERSONAS.filter(persona => !recent.has(persona.id));
-    const pool = unseen.length > 0 ? unseen : recentSafe.length > 0 ? recentSafe : [...OPPONENT_PERSONAS];
+    // Keep identity coverage first. Within that pool vary the visible animal,
+    // opening strategy and pace, even for profiles with similar ratings.
+    const candidates = unseen.length ? unseen : recentSafe.length ? recentSafe : [...OPPONENT_PERSONAS];
+    const recentProfiles = history.recentOpponentIds.slice(-9).map(id => OPPONENT_PERSONAS.find(p => p.id === id));
+    const previous = recentProfiles[recentProfiles.length - 1];
+    const icons = new Set(recentProfiles.map(p => p?.avatarEmoji));
+    const fresh = candidates.filter(p => !icons.has(p.avatarEmoji));
+    const pool = fresh.length ? fresh : candidates;
     const skillWindow = Math.max(400, 700 - Math.min(history.matchesPlayed, 30) * 10);
     const weighted = pool.map(persona => ({
       persona,
-      weight: Math.exp(-Math.pow(persona.strategy.skillRating - history.skillRating, 2) / (2 * skillWindow * skillWindow)),
+      weight: (persona.strategy.style === previous?.strategy.style ? 0.22 : 1)
+        * (persona.temperament === previous?.temperament ? 0.6 : 1)
+        * (persona.avatarEmoji === previous?.avatarEmoji ? 0.05 : 1)
+        * Math.exp(-Math.pow(persona.strategy.skillRating - history.skillRating, 2) / (2 * skillWindow * skillWindow)),
     }));
     const totalWeight = weighted.reduce((sum, item) => sum + item.weight, 0);
     let selection = random() * totalWeight;
