@@ -25,6 +25,7 @@ export interface OpponentPersona {
   rank: 'Bronze' | 'Silver' | 'Gold' | 'Platinum';
   difficulty: OpponentDifficulty;
   strategy: PersonaStrategy;
+  temperament: typeof temperaments[number];
   avatarId: AvatarId;
   avatarEmoji: string;
   avatarColor: string;
@@ -33,26 +34,36 @@ export interface OpponentPersona {
 }
 
 const profileNames = [
-  'Aarav', 'Elena', 'Shadow', 'Maya', 'Dev', 'Noah', 'Zara', 'Leo', 'Nina', 'Kai',
+  'Aarav', 'Elena', 'Shade', 'Maya', 'Dev', 'Noah', 'Zara', 'Leo', 'Nina', 'Kai',
   'Amara', 'Theo', 'Iris', 'Rohan', 'Luna', 'Ezra', 'Anya', 'Milo', 'Sana', 'Arjun',
+  'Kavi', 'Sora', 'Neel', 'Vivi',
 ];
-const avatarEmojis = ['🦊', '🦉', '🐱', '🐼', '🐯', '🐸', '🐨', '🦁', '🐵', '🐧'];
+const tags = ['Orbit', 'beats', 'Chai', 'Kite', 'Rush', 'wav', 'Bloom', 'Quest', 'Pixel', 'Mint',
+  'Dusk', 'Rift', 'Dash', 'Echo', 'Sketch', 'Haze', 'Volt', 'Sky', 'Blitz', 'Ace',
+  'Muse', 'Flux', 'Star', 'Rook'];
+const temperaments = ['patient', 'bold', 'quiet', 'playful', 'focused'] as const;
+const avatarEmojis = ['🦊', '🦉', '🐱', '🐼', '🐯', '🐸', '🐨', '🦁', '🐵', '🐧', '🐳', '🐲'];
 const styles: readonly PersonaStyle[] = ['Casual', 'Aggressive', 'Defensive', 'Tactical', 'Unpredictable'];
 const difficulties: readonly OpponentDifficulty[] = ['Beginner', 'Intermediate', 'Advanced', 'Expert', 'Master'];
 const ranks: readonly OpponentPersona['rank'][] = ['Bronze', 'Silver', 'Gold', 'Platinum'];
 const avatarColors = ['#385B75', '#66517F', '#386B60', '#805448', '#455C91', '#765D38', '#3E7180', '#734B60', '#557243', '#635A86'];
 
-export const OPPONENT_PERSONAS: readonly OpponentPersona[] = Array.from({ length: 100 }, (_, index) => {
-  const tier = Math.floor(index / 20);
-  const variant = index % 20;
+export const OPPONENT_PERSONAS: readonly OpponentPersona[] = Array.from({ length: 120 }, (_, index) => {
+  const tier = Math.floor(index / 24);
+  const variant = index % 24;
   const style = styles[(index * 3 + Math.floor(index / 5)) % styles.length];
   const skillRating = 550 + tier * 300 + ((variant * 37) % 220);
   const difficulty = difficulties[tier];
   const ratingFactor = tier / 4;
-  const username = `${profileNames[variant]}_${String(index + 1).padStart(2, '0')}`;
+  const first = profileNames[variant];
+  const tag = tags[(variant * 7 + tier * 5) % tags.length];
+  const username = [first + tag, tag + first, first.toLowerCase() + '_' + tag.toLowerCase(),
+    tag.toLowerCase() + (17 + variant * 3), first + tag[0] + (7 + variant * 4)][(variant + tier) % 5];
+  const temperament = temperaments[(index * 7 + Math.floor(index / 4)) % temperaments.length];
   return {
     id: `persona_${String(index + 1).padStart(3, '0')}`,
     username,
+    temperament,
     handle: `@${username.toLowerCase()}`,
     level: 3 + ((index * 11) % 48),
     rank: ranks[tier === 0 ? 0 : tier === 1 ? 1 : tier === 2 ? 2 : 3],
@@ -60,18 +71,18 @@ export const OPPONENT_PERSONAS: readonly OpponentPersona[] = Array.from({ length
     strategy: {
       style,
       skillRating,
-      winAccuracy: 0.45 + ratingFactor * 0.52,
-      blockAccuracy: 0.4 + ratingFactor * 0.55,
+      winAccuracy: 0.78 + ratingFactor * 0.21,
+      blockAccuracy: 0.57 + ratingFactor * 0.4,
       forkChance: 0.25 + ratingFactor * 0.7,
       centerPreference: 0.3 + ((index * 7) % 60) / 100,
       cornerPreference: 0.3 + ((index * 13) % 60) / 100,
-      mistakeRate: 0.45 - ratingFactor * 0.43,
+      mistakeRate: 0.29 - ratingFactor * 0.27,
     },
     avatarId: 'star',
     avatarEmoji: avatarEmojis[Math.floor(index / 10)],
     avatarColor: avatarColors[index % 10],
-    minDelayMs: 1500 + ((index * 97) % 1200),
-    maxDelayMs: Math.max(1500 + ((index * 97) % 1200), Math.min(3500, 2400 + ((index * 137) % 1101))),
+    minDelayMs: 1500 + ((index * 97) % 700),
+    maxDelayMs: Math.max(1500 + ((index * 97) % 700), Math.min(3500, 2400 + ((index * 137) % 1101))),
   };
 });
 
@@ -357,21 +368,19 @@ export function choosePersonaMove(
   const blockMove = findImmediateWinningMove(board, opponentMark);
   const { strategy } = persona;
 
+  // Even cautious players generally take a win before defending.
+  if (winMove !== null && Math.random() <= strategy.winAccuracy) { return winMove; }
+  if (blockMove !== null && Math.random() <= strategy.blockAccuracy) { return blockMove; }
   // Lower rated players occasionally miss a tactic and choose another legal move.
   if (Math.random() < strategy.mistakeRate) {
     return legal[Math.floor(Math.random() * legal.length)];
   }
 
   if (strategy.style === 'Defensive') {
-    if (blockMove !== null && Math.random() <= strategy.blockAccuracy) { return blockMove; }
-    if (winMove !== null && Math.random() <= strategy.winAccuracy) { return winMove; }
     if (board[4] === null && Math.random() < strategy.centerPreference) { return 4; }
     if (edges.length > 0 && Math.random() < 0.5) {
       return edges[Math.floor(Math.random() * edges.length)];
     }
-  } else {
-    if (winMove !== null && Math.random() <= strategy.winAccuracy) { return winMove; }
-    if (blockMove !== null && Math.random() <= strategy.blockAccuracy) { return blockMove; }
   }
 
   if (strategy.style === 'Tactical') {

@@ -90,7 +90,9 @@ interface QueueEntry {
 }
 
 const VALID_AVATARS = new Set<AvatarId>(['comet', 'fox', 'owl', 'cat', 'robot', 'star']);
-const BOT_FALLBACK_MS = Math.max(1000, Number(process.env.MATCHMAKING_TIMEOUT_MS ?? 20_000));
+const BOT_FALLBACK_MS = 20_000;
+// How many recent human opponents are excluded when a fresh opponent exists.
+const RECENT_OPPONENT_WINDOW = Math.max(1, Number(process.env.RECENT_OPPONENT_WINDOW ?? 5));
 const ROOM_TTL_MS = 15 * 60 * 1000;
 const MATCH_TTL_MS = 30 * 60 * 1000;
 const COMMENT_COOLDOWN_MS = 2_000;
@@ -110,7 +112,8 @@ export function sanitizeUserIdentity(uid: string, body: Record<string, unknown>)
     uid,
     name: sanitizeName(body.name, 'Player'),
     avatarId: sanitizeAvatar(body.avatarId),
-    photoUrl: typeof body.photoUrl === 'string' && body.photoUrl.startsWith('https://') ? body.photoUrl : undefined,
+    photoUrl: typeof body.photoUrl === 'string' && (body.photoUrl.startsWith('https://') ||
+      (body.photoUrl.length <= 6500 && /^data:image\/jpeg;base64,\/9j\/[a-zA-Z0-9+/]+={0,2}$/.test(body.photoUrl))) ? body.photoUrl : undefined,
   };
 }
 
@@ -121,6 +124,7 @@ export class MultiplayerStore {
   private rooms = new Map<string, InternalRoom>();
   private roomByHostUid = new Map<string, string>();
   private queue: QueueEntry[] = [];
+  private recentOpponents = new Map<string, string[]>();
   private cleanupTimer: ReturnType<typeof setInterval>;
   private readonly opponentHistory: OpponentHistoryStore;
   private readonly persistence: GamePersistence | null;
@@ -164,6 +168,52 @@ export class MultiplayerStore {
       console.info(`[persistence] restored ${restored} active match(es) from database`);
     }
     return restored;
+  }
+
+  /**
+   * Load the persisted recent-human-opponent windows so matchmaking keeps
+   * avoiding reruns of the same pairing across server restarts.
+   */
+  async hydrateRecentOpponents(): Promise<void> {
+    if (!this.persistence) { return; }
+    const stored = await this.persistence.loadAllHumanOpponents();
+    let loaded = 0;
+    for (const [uid, ids] of Object.entries(stored)) {
+      if (!Array.isArray(ids) || ids.length === 0) { continue; }
+      this.recentOpponents.set(uid, ids.slice(-RECENT_OPPONENT_WINDOW));
+      loaded += 1;
+    }
+    if (loaded > 0) {
+      console.info(`[matchmaking] loaded recent-opponent history for ${loaded} player(s)`);
+    }
+  }
+
+  private isRecentOpponent(uid: string, opponentUid: string): boolean {
+    const recent = this.recentOpponents.get(uid);
+    return Boolean(recent && recent.includes(opponentUid));
+  }
+
+  /** Track a human pairing so the same two players are not matched back-to-back. */
+  private recordEncounter(uidA: string, uidB: string): void {
+    for (const [self, other] of [[uidA, uidB], [uidB, uidA]] as const) {
+      const updated = [...(this.recentOpponents.get(self) ?? []).filter(id => id !== other), other]
+        .slice(-RECENT_OPPONENT_WINDOW);
+      this.recentOpponents.set(self, updated);
+      void this.persistence?.saveHumanOpponents(self, updated);
+    }
+  }
+
+  /**
+   * Drop a player's pending matchmaking entry. Called whenever a player enters a
+   * live match so a queued player can never be pulled into two games at once.
+   */
+  private clearQueueEntry(uid: string): boolean {
+    const index = this.queue.findIndex(entry => entry.uid === uid && !entry.matched);
+    if (index === -1) { return false; }
+    const [entry] = this.queue.splice(index, 1);
+    entry.matched = true;
+    clearTimeout(entry.timer);
+    return true;
   }
 
   private persistMatch(match: InternalMatch): void {
@@ -318,9 +368,17 @@ export class MultiplayerStore {
     };
 
     this.matches.set(matchId, match);
+    // A player who already entered a live match must never be matched into a
+    // second one, so both participants are pulled out of the queue the moment
+    // the match is created (including matches started from a friend-room invite).
+    this.clearQueueEntry(params.playerA.id);
+    this.clearQueueEntry(params.playerB.id);
     this.activeMatchByUid.set(params.playerA.id, matchId);
     if (!params.isBotMatch) {
       this.activeMatchByUid.set(params.playerB.id, matchId);
+      // Remember this human pairing so a later rematch or queue re-entry can
+      // prioritise a different opponent.
+      this.recordEncounter(params.playerA.id, params.playerB.id);
     }
 
     this.scheduleBotTurnIfNeeded(match);
@@ -358,8 +416,16 @@ export class MultiplayerStore {
       return { status: 'queued' };
     }
 
-    const opponentIndex = this.queue.findIndex(entry => !entry.matched && entry.uid !== user.uid && entry.format === format);
-    if (opponentIndex !== -1) {
+    // Prefer the longest-waiting opponent who is not in either player's recent
+    // window. If every waiting player is a recent opponent, fall back to the
+    // longest-waiting one so the player is never kept waiting indefinitely.
+    const eligible = this.queue.filter(entry => !entry.matched && entry.uid !== user.uid && entry.format === format);
+    const preferred = eligible.find(entry =>
+      !this.isRecentOpponent(user.uid, entry.uid) && !this.isRecentOpponent(entry.uid, user.uid),
+    ) ?? eligible[0];
+
+    if (preferred) {
+      const opponentIndex = this.queue.indexOf(preferred);
       const opponent = this.queue.splice(opponentIndex, 1)[0];
       opponent.matched = true;
       clearTimeout(opponent.timer);
@@ -461,12 +527,7 @@ export class MultiplayerStore {
   }
 
   leaveQueue(uid: string): boolean {
-    const idx = this.queue.findIndex(entry => entry.uid === uid && !entry.matched);
-    if (idx === -1) { return false; }
-    const [entry] = this.queue.splice(idx, 1);
-    entry.matched = true;
-    clearTimeout(entry.timer);
-    return true;
+    return this.clearQueueEntry(uid);
   }
 
   getQueueStatus(uid: string): { status: 'idle' | 'queued' | 'matched'; match?: MatchSnapshot } {
@@ -737,7 +798,10 @@ export class MultiplayerStore {
 
     const persona = getPersonaById(personaId);
     const span = Math.max(0, persona.maxDelayMs - persona.minDelayMs);
-    const delayMs = persona.minDelayMs + Math.floor(Math.random() * (span + 1)); // varied natural thinking time
+    const occupied = match.board.filter(Boolean).length;
+    const pace = { patient: 0.8, bold: 0.2, quiet: 0.5, playful: 0.35, focused: 0.65 }[persona.temperament];
+    const complexity = occupied < 2 || occupied > 6 ? 0.15 : 0.85;
+    const delayMs = persona.minDelayMs + Math.round(span * (0.35 * pace + 0.35 * complexity + 0.3 * Math.random()));
 
     match.botTimer = setTimeout(() => {
       match.botTimer = null;
@@ -745,8 +809,8 @@ export class MultiplayerStore {
       if (move !== null) {
         this.applyMoveInternal(match, personaId, move);
       }
-      // Occasional subtle reaction (22% chance)
-      if (Math.random() < 0.22 && match.roundSummary === null) {
+      const reactionRate = { quiet: 0, focused: 0.04, patient: 0.08, bold: 0.14, playful: 0.25 }[persona.temperament];
+      if (Math.random() < reactionRate && match.roundSummary === null) {
         const reactionIds = ['thumbs_up', 'sweat_smile', 'clap'];
         const chosen = reactionIds[Math.floor(Math.random() * reactionIds.length)];
         this.sendComment(match.matchId, personaId, chosen);
@@ -807,6 +871,30 @@ export class MultiplayerStore {
       if (existingRematch) {
         return { ok: true, match: this.toMatchSnapshot(match), newMatch: this.toMatchSnapshot(existingRematch) };
       }
+    }
+
+    // Online matches: "Play Again" starts a fresh matchmaking cycle so the player
+    // is paired with a different human whenever another one is available, instead
+    // of instantly rematching the same opponent. Falling back to the same player
+    // happens naturally when nobody else is waiting in the queue.
+    if (!match.isBotMatch && match.source === 'online') {
+      if (!match.rematchRequestedBy.includes(uid)) {
+        match.rematchRequestedBy.push(uid);
+      }
+      match.updatedAt = Date.now();
+      const self = match.series.playerA.id === uid ? match.series.playerA : match.series.playerB;
+      const requeue = this.joinQueue(
+        { uid: self.id, name: self.name, avatarId: self.avatarId, photoUrl: self.photoUrl },
+        match.format,
+      );
+      if (requeue.status === 'matched' && requeue.match) {
+        match.rematchMatchId = requeue.match.matchId;
+        this.persistMatch(match);
+        return { ok: true, match: this.toMatchSnapshot(match), newMatch: requeue.match };
+      }
+      this.emitMatchState(match);
+      this.persistMatch(match);
+      return { ok: true, match: this.toMatchSnapshot(match) };
     }
 
     if (!match.rematchRequestedBy.includes(uid)) {

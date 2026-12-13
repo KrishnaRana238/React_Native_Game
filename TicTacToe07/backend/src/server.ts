@@ -437,6 +437,7 @@ server.listen(port, '0.0.0.0', () => console.log(`Auth & Multiplayer API listeni
 void persistence.ready.then(async (ready) => {
   if (!ready) { return; }
   await opponentHistory.hydrateFromDatabase();
+  await store.hydrateRecentOpponents();
   await store.restoreFromDatabase(MATCH_RETENTION_MS);
   await persistence.pruneExpiredMatches(MATCH_RETENTION_MS);
 });

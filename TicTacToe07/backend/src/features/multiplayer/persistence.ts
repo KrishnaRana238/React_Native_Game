@@ -77,6 +77,12 @@ CREATE TABLE IF NOT EXISTS matches (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+CREATE TABLE IF NOT EXISTS human_opponents (
+  uid TEXT PRIMARY KEY,
+  recent_opponent_uids JSONB NOT NULL DEFAULT '[]'::jsonb,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 CREATE INDEX IF NOT EXISTS matches_updated_idx ON matches (updated_at DESC);
 CREATE INDEX IF NOT EXISTS matches_player_a_idx ON matches (player_a_id);
 CREATE INDEX IF NOT EXISTS matches_player_b_idx ON matches (player_b_id);
@@ -267,6 +273,29 @@ export class GamePersistence {
         recentOpponentIds: Array.isArray(row.recent_opponent_ids) ? (row.recent_opponent_ids as string[]) : [],
         encounteredOpponentIds: Array.isArray(row.encountered_opponent_ids) ? (row.encountered_opponent_ids as string[]) : [],
       };
+    }
+    return out;
+  }
+
+  /** Persist the sliding window of human opponents a player recently faced. */
+  async saveHumanOpponents(uid: string, recentOpponentUids: string[]): Promise<void> {
+    await this.run(
+      `INSERT INTO human_opponents (uid, recent_opponent_uids, updated_at)
+       VALUES ($1,$2::jsonb, now())
+       ON CONFLICT (uid) DO UPDATE SET
+         recent_opponent_uids = EXCLUDED.recent_opponent_uids,
+         updated_at = now()`,
+      [uid, JSON.stringify(recentOpponentUids)],
+    );
+  }
+
+  async loadAllHumanOpponents(): Promise<Record<string, string[]>> {
+    const rows = await this.run<{ uid: string; recent_opponent_uids: unknown }>(
+      'SELECT uid, recent_opponent_uids FROM human_opponents',
+    );
+    const out: Record<string, string[]> = {};
+    for (const row of rows) {
+      out[row.uid] = Array.isArray(row.recent_opponent_uids) ? (row.recent_opponent_uids as string[]) : [];
     }
     return out;
   }
